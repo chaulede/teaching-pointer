@@ -344,7 +344,7 @@ class LaserPointerOverlay(QWidget):
         ]
         self.pen_color_idx = 0
 
-        # 实时修饰键状态追踪（替代 Windows keyboard.is_pressed）
+        # 实时修饰键状态追踪
         self.pressed_keys = set()
 
         self.toolbar = FloatingToolbar(self)
@@ -359,7 +359,6 @@ class LaserPointerOverlay(QWidget):
         app.screenAdded.connect(lambda _: self._sync_virtual_screen())
         app.screenRemoved.connect(lambda _: self._sync_virtual_screen())
 
-        # 启动全局键盘监听（Option/Alt 组合快捷键 + 按住临时标注）
         self._start_global_keyboard_listener()
 
     def _sync_virtual_screen(self):
@@ -661,7 +660,6 @@ class LaserPointerOverlay(QWidget):
     def _detect_temp_draw_shape(self):
         if not self._is_alt_down():
             return None
-        # 排除功能快捷键字母按下时的触发
         for k in self.pressed_keys:
             if isinstance(k, pynput_kb.KeyCode) and k.char and k.char.lower() in ("q", "d", "w", "c", "z", "x"):
                 return None
