@@ -28,6 +28,7 @@ jobs:
             --osx-bundle-identifier "com.teaching.laserpointer" \
             laser_pointer_mac.py
           /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "dist/电子教鞭.app/Contents/Info.plist"
+          codesign --force --deep --sign - "dist/电子教鞭.app"
 
       - name: Package .dmg
         run: |
