@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon,
     QMenu,
     QVBoxLayout,
+    QLayout,
     QPushButton,
     QFrame,
 )
@@ -49,7 +50,7 @@ class AnnotationItem:
 
 
 class FloatingToolbar(QWidget):
-    """屏幕侧边迷你悬浮控制栏（不抢占焦点，可拖拽、可折叠）"""
+    """屏幕侧边迷你悬浮控制栏（不抢占焦点，可拖拽、真折叠、带退出按钮）"""
     def __init__(self, overlay: "LaserPointerOverlay"):
         super().__init__()
         self.overlay = overlay
@@ -78,13 +79,15 @@ class FloatingToolbar(QWidget):
     def _build_ui(self):
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        root_layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
 
         self.container = QFrame(self)
         self.container.setObjectName("toolbarContainer")
         self.container.setStyleSheet("""
             QFrame#toolbarContainer {
-                background-color: rgba(24, 28, 38, 225);
-                border: 1px solid rgba(255, 255, 255, 45);
+                background-color: rgba(24, 28, 38, 228);
+                border: 1px solid rgba(255, 255, 255, 48);
                 border-radius: 14px;
             }
             QPushButton {
@@ -94,7 +97,7 @@ class FloatingToolbar(QWidget):
                 border-radius: 8px;
                 font-family: "PingFang SC", "Helvetica Neue", sans-serif;
                 font-size: 12px;
-                padding: 4px 2px;
+                padding: 3px 2px;
             }
             QPushButton:hover {
                 background-color: rgba(255, 255, 255, 36);
@@ -104,9 +107,10 @@ class FloatingToolbar(QWidget):
             }
         """)
 
-        layout = QVBoxLayout(self.container)
-        layout.setContentsMargins(6, 6, 6, 8)
-        layout.setSpacing(6)
+        self.inner_layout = QVBoxLayout(self.container)
+        self.inner_layout.setContentsMargins(6, 6, 6, 7)
+        self.inner_layout.setSpacing(6)
+        self.inner_layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
 
         self.btn_collapse = QPushButton("⋮⋮ 收起")
         self.btn_collapse.setFixedSize(48, 22)
@@ -114,27 +118,28 @@ class FloatingToolbar(QWidget):
         self.btn_collapse.setStyleSheet("""
             QPushButton {
                 background-color: transparent;
-                color: rgba(200, 210, 225, 190);
+                color: rgba(210, 220, 235, 210);
                 font-size: 10px;
                 border: none;
             }
             QPushButton:hover {
                 color: #FFFFFF;
-                background-color: rgba(255, 255, 255, 22);
+                background-color: rgba(255, 255, 255, 24);
                 border-radius: 6px;
             }
         """)
         self.btn_collapse.installEventFilter(self)
-        layout.addWidget(self.btn_collapse, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.inner_layout.addWidget(self.btn_collapse, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.body_widget = QWidget(self.container)
         body_layout = QVBoxLayout(self.body_widget)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(6)
+        body_layout.setSpacing(5)
+        body_layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
 
         # 1. 模式切换（穿透 vs 自由书写）
         self.btn_mode = QPushButton("🖱️\n穿透")
-        self.btn_mode.setFixedSize(46, 44)
+        self.btn_mode.setFixedSize(46, 42)
         self.btn_mode.setToolTip("切换 穿透操作 / 自由写字画图模式 (Option+D)")
         self.btn_mode.clicked.connect(
             lambda: self.overlay.set_write_mode(not self.overlay.write_mode)
@@ -143,7 +148,7 @@ class FloatingToolbar(QWidget):
 
         # 2. 教鞭光点开关
         self.btn_laser = QPushButton("🔴\n教鞭")
-        self.btn_laser.setFixedSize(46, 44)
+        self.btn_laser.setFixedSize(46, 42)
         self.btn_laser.setToolTip("开关教鞭光点 (Option+Q)")
         self.btn_laser.clicked.connect(
             lambda: self.overlay.set_active(not self.overlay.active)
@@ -152,7 +157,7 @@ class FloatingToolbar(QWidget):
 
         # 3. 教鞭样式循环按钮
         self.btn_laser_style = QPushButton("✨\n样式")
-        self.btn_laser_style.setFixedSize(46, 40)
+        self.btn_laser_style.setFixedSize(46, 38)
         self.btn_laser_style.setToolTip("切换教鞭样式：红光 / 荧光圈 / 聚光灯 (Option+W)")
         self.btn_laser_style.clicked.connect(
             lambda: self.overlay.set_mode((self.overlay.mode + 1) % 3)
@@ -161,14 +166,15 @@ class FloatingToolbar(QWidget):
 
         line1 = QFrame()
         line1.setFrameShape(QFrame.Shape.HLine)
+        line1.setFixedWidth(36)
         line1.setStyleSheet("background-color: rgba(255,255,255,30); max-height: 1px;")
-        body_layout.addWidget(line1)
+        body_layout.addWidget(line1, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # 4. 快捷颜色圆点按钮组
         self.color_btns = []
         for idx, (cname, qcolor) in enumerate(self.overlay.pen_colors):
             btn = QPushButton()
-            btn.setFixedSize(26, 26)
+            btn.setFixedSize(24, 24)
             btn.setToolTip(f"画笔颜色：{cname} (Option+C)")
             btn.clicked.connect(lambda checked, c=idx: self._on_color_clicked(c))
             body_layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -176,24 +182,47 @@ class FloatingToolbar(QWidget):
 
         line2 = QFrame()
         line2.setFrameShape(QFrame.Shape.HLine)
+        line2.setFixedWidth(36)
         line2.setStyleSheet("background-color: rgba(255,255,255,30); max-height: 1px;")
-        body_layout.addWidget(line2)
+        body_layout.addWidget(line2, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # 5. 撤销上一笔
         self.btn_undo = QPushButton("↩️\n撤销")
-        self.btn_undo.setFixedSize(46, 40)
+        self.btn_undo.setFixedSize(46, 38)
         self.btn_undo.setToolTip("撤销上一笔板书 (Option+Z)")
         self.btn_undo.clicked.connect(self.overlay.undo_last)
         body_layout.addWidget(self.btn_undo, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # 6. 清空屏幕
         self.btn_clear = QPushButton("🗑️\n清屏")
-        self.btn_clear.setFixedSize(46, 40)
+        self.btn_clear.setFixedSize(46, 38)
         self.btn_clear.setToolTip("清空全部屏幕板书 (Option+X)")
         self.btn_clear.clicked.connect(self.overlay.clear_annotations)
         body_layout.addWidget(self.btn_clear, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        layout.addWidget(self.body_widget)
+        # 7. 退出按钮
+        self.btn_quit = QPushButton("❌\n退出")
+        self.btn_quit.setFixedSize(46, 38)
+        self.btn_quit.setToolTip("退出电子教鞭 (Option+Esc)")
+        self.btn_quit.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(255, 59, 48, 45);
+                color: #FF8A84;
+                border: 1px solid rgba(255, 59, 48, 90);
+                border-radius: 8px;
+                font-family: "PingFang SC";
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                background-color: rgba(255, 59, 48, 190);
+                color: #FFFFFF;
+                border: 1px solid #FF8A84;
+            }
+        """)
+        self.btn_quit.clicked.connect(self.overlay.quit_app)
+        body_layout.addWidget(self.btn_quit, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self.inner_layout.addWidget(self.body_widget)
         root_layout.addWidget(self.container)
         self.sync_state()
 
@@ -265,7 +294,7 @@ class FloatingToolbar(QWidget):
                     QPushButton {{
                         background-color: rgb({r}, {g}, {b});
                         border: 2.5px solid #FFFFFF;
-                        border-radius: 13px;
+                        border-radius: 12px;
                     }}
                 """)
             else:
@@ -273,7 +302,7 @@ class FloatingToolbar(QWidget):
                     QPushButton {{
                         background-color: rgba({r}, {g}, {b}, 190);
                         border: 1px solid rgba(255, 255, 255, 70);
-                        border-radius: 13px;
+                        border-radius: 12px;
                     }}
                     QPushButton:hover {{
                         border: 2px solid #FFFFFF;
@@ -302,7 +331,13 @@ class FloatingToolbar(QWidget):
     def toggle_collapse(self):
         self.collapsed = not self.collapsed
         self.body_widget.setVisible(not self.collapsed)
-        self.btn_collapse.setText("✏️ 展开" if self.collapsed else "⋮⋮ 收起")
+        if self.collapsed:
+            self.btn_collapse.setText("✏️ 展开")
+            self.inner_layout.setContentsMargins(6, 5, 6, 5)
+        else:
+            self.btn_collapse.setText("⋮⋮ 收起")
+            self.inner_layout.setContentsMargins(6, 6, 6, 7)
+        self.container.adjustSize()
         self.adjustSize()
 
 
@@ -321,14 +356,12 @@ class LaserPointerOverlay(QWidget):
 
         self._sync_virtual_screen()
 
-        # 状态控制
         self.active = True
         self.write_mode = False
         self.mode = 0
         self.trail = []
         self.max_trail = 12
 
-        # 批注与板书数据
         self.annotations = []
         self.current_item = None
         self.stroke_width = 4.0
@@ -344,13 +377,11 @@ class LaserPointerOverlay(QWidget):
         ]
         self.pen_color_idx = 0
 
-        # 实时修饰键状态追踪
         self.pressed_keys = set()
 
         self.toolbar = FloatingToolbar(self)
         self.init_tray()
 
-        # 60FPS 刷新定时器
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_frame)
         self.timer.start(16)
@@ -376,7 +407,6 @@ class LaserPointerOverlay(QWidget):
         self.key_listener.daemon = True
         self.key_listener.start()
 
-        # 全局组合热键（macOS 下 <alt> 对应 Option 键）
         self.hotkey_listener = pynput_kb.GlobalHotKeys({
             "<alt>+q": self.toggle_active_threadsafe,
             "<alt>+d": self.toggle_write_mode_threadsafe,
@@ -525,7 +555,6 @@ class LaserPointerOverlay(QWidget):
         self.toolbar.setVisible(visible)
 
     def _apply_window_passthrough(self, passthrough: bool):
-        """macOS 原生切换鼠标穿透与接收输入"""
         if passthrough:
             self.setWindowFlags(self._base_flags | Qt.WindowType.WindowTransparentForInput)
         else:
@@ -821,7 +850,6 @@ class LaserPointerOverlay(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         now = time.time()
 
-        # 书写模式下填充 Alpha=1 微弱底色，使全屏任意位置均能接收鼠标按下起笔
         if self.write_mode:
             painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
 
