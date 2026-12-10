@@ -30,6 +30,95 @@ from PyQt6.QtGui import (
 from pynput import keyboard as pynput_kb
 
 
+def create_pen_cursor(accent_color: QColor) -> QCursor:
+    """绘制高精度画笔光标，热点精确绑定在左下角笔尖 (2, 29)"""
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    body = QPolygonF([
+        QPointF(8.5, 20.5),
+        QPointF(23.5, 5.5),
+        QPointF(26.5, 8.5),
+        QPointF(11.5, 23.5),
+    ])
+    painter.setPen(QPen(QColor(255, 255, 255, 220), 1.2))
+    painter.setBrush(QColor(38, 44, 58, 245))
+    painter.drawPolygon(body)
+
+    cap = QPolygonF([
+        QPointF(23.5, 5.5),
+        QPointF(26.0, 3.0),
+        QPointF(29.0, 6.0),
+        QPointF(26.5, 8.5),
+    ])
+    painter.setBrush(accent_color)
+    painter.drawPolygon(cap)
+
+    cone = QPolygonF([
+        QPointF(2.0, 29.0),
+        QPointF(8.5, 20.5),
+        QPointF(11.5, 23.5),
+    ])
+    painter.setPen(QPen(QColor(255, 255, 255, 220), 1.0))
+    painter.setBrush(QColor(240, 242, 248, 245))
+    painter.drawPolygon(cone)
+
+    tip = QPolygonF([
+        QPointF(2.0, 29.0),
+        QPointF(5.2, 24.8),
+        QPointF(6.8, 26.4),
+    ])
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(accent_color)
+    painter.drawPolygon(tip)
+
+    painter.end()
+    return QCursor(pixmap, 2, 29)
+
+
+def create_eraser_cursor() -> QCursor:
+    """绘制带中心感应圈的橡皮擦光标，热点在中心 (16, 16)"""
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    pen = QPen(QColor(255, 255, 255, 220), 1.4, Qt.PenStyle.DashLine)
+    painter.setPen(pen)
+    painter.setBrush(QColor(255, 110, 140, 35))
+    painter.drawEllipse(QPointF(16, 16), 13, 13)
+
+    painter.save()
+    painter.translate(16, 16)
+    painter.rotate(-35)
+    painter.setPen(QPen(QColor(255, 255, 255, 230), 1.0))
+    painter.setBrush(QColor(255, 118, 148, 240))
+    painter.drawRoundedRect(QRectF(-7, -4.5, 8.5, 9), 2, 2)
+    painter.setBrush(QColor(235, 240, 248, 245))
+    painter.drawRoundedRect(QRectF(0.5, -4.5, 6.5, 9), 2, 2)
+    painter.restore()
+
+    painter.end()
+    return QCursor(pixmap, 16, 16)
+
+
+def _dist_point_to_segment(p: QPointF, a: QPointF, b: QPointF) -> float:
+    dx = b.x() - a.x()
+    dy = b.y() - a.y()
+    len_sq = dx * dx + dy * dy
+    if len_sq == 0:
+        return math.hypot(p.x() - a.x(), p.y() - a.y())
+    t = ((p.x() - a.x()) * dx + (p.y() - a.y()) * dy) / len_sq
+    t = max(0.0, min(1.0, t))
+    proj_x = a.x() + t * dx
+    proj_y = a.y() + t * dy
+    return math.hypot(p.x() - proj_x, p.y() - proj_y)
+
+
 class AnnotationItem:
     """批注/板书元素（支持持久保留与临时淡出两种模式）"""
     def __init__(
@@ -48,9 +137,32 @@ class AnnotationItem:
         self.persistent = persistent
         self.finished_time = None
 
+    def hits_point(self, pos: QPointF, radius: float = 16.0) -> bool:
+        threshold = radius + self.width * 0.5
+        if self.shape_type == "freehand":
+            if len(self.points) == 1:
+                p = self.points[0]
+                return math.hypot(pos.x() - p.x(), pos.y() - p.y()) <= threshold
+            for i in range(1, len(self.points)):
+                if _dist_point_to_segment(pos, self.points[i - 1], self.points[i]) <= threshold:
+                    return True
+            return False
+
+        elif self.shape_type == "rect":
+            rect = QRectF(self.points[0], self.end_pos).normalized()
+            tl, tr = rect.topLeft(), rect.topRight()
+            bl, br = rect.bottomLeft(), rect.bottomRight()
+            edges = [(tl, tr), (tr, br), (br, bl), (bl, tl)]
+            return any(_dist_point_to_segment(pos, a, b) <= threshold for a, b in edges)
+
+        elif self.shape_type == "arrow":
+            return _dist_point_to_segment(pos, self.points[0], self.end_pos) <= threshold
+
+        return False
+
 
 class FloatingToolbar(QWidget):
-    """屏幕侧边迷你悬浮控制栏（不抢占焦点，可拖拽、真折叠、带退出按钮）"""
+    """屏幕侧边迷你悬浮控制栏（不抢占焦点，可拖拽、真折叠、带橡皮擦与退出按钮）"""
     def __init__(self, overlay: "LaserPointerOverlay"):
         super().__init__()
         self.overlay = overlay
@@ -139,7 +251,7 @@ class FloatingToolbar(QWidget):
 
         # 1. 模式切换（穿透 vs 自由书写）
         self.btn_mode = QPushButton("🖱️\n穿透")
-        self.btn_mode.setFixedSize(46, 42)
+        self.btn_mode.setFixedSize(46, 40)
         self.btn_mode.setToolTip("切换 穿透操作 / 自由写字画图模式 (Option+D)")
         self.btn_mode.clicked.connect(
             lambda: self.overlay.set_write_mode(not self.overlay.write_mode)
@@ -148,7 +260,7 @@ class FloatingToolbar(QWidget):
 
         # 2. 教鞭光点开关
         self.btn_laser = QPushButton("🔴\n教鞭")
-        self.btn_laser.setFixedSize(46, 42)
+        self.btn_laser.setFixedSize(46, 40)
         self.btn_laser.setToolTip("开关教鞭光点 (Option+Q)")
         self.btn_laser.clicked.connect(
             lambda: self.overlay.set_active(not self.overlay.active)
@@ -157,7 +269,7 @@ class FloatingToolbar(QWidget):
 
         # 3. 教鞭样式循环按钮
         self.btn_laser_style = QPushButton("✨\n样式")
-        self.btn_laser_style.setFixedSize(46, 38)
+        self.btn_laser_style.setFixedSize(46, 36)
         self.btn_laser_style.setToolTip("切换教鞭样式：红光 / 荧光圈 / 聚光灯 (Option+W)")
         self.btn_laser_style.clicked.connect(
             lambda: self.overlay.set_mode((self.overlay.mode + 1) % 3)
@@ -174,7 +286,7 @@ class FloatingToolbar(QWidget):
         self.color_btns = []
         for idx, (cname, qcolor) in enumerate(self.overlay.pen_colors):
             btn = QPushButton()
-            btn.setFixedSize(24, 24)
+            btn.setFixedSize(23, 23)
             btn.setToolTip(f"画笔颜色：{cname} (Option+C)")
             btn.clicked.connect(lambda checked, c=idx: self._on_color_clicked(c))
             body_layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -186,23 +298,32 @@ class FloatingToolbar(QWidget):
         line2.setStyleSheet("background-color: rgba(255,255,255,30); max-height: 1px;")
         body_layout.addWidget(line2, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # 5. 撤销上一笔
+        # 5. 橡皮擦按钮
+        self.btn_eraser = QPushButton("🧹\n橡皮")
+        self.btn_eraser.setFixedSize(46, 38)
+        self.btn_eraser.setToolTip("切换橡皮擦：按住拖动擦除碰到的线条 (Option+E)")
+        self.btn_eraser.clicked.connect(
+            lambda: self.overlay.set_eraser_mode(not self.overlay.eraser_mode)
+        )
+        body_layout.addWidget(self.btn_eraser, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        # 6. 撤销上一笔
         self.btn_undo = QPushButton("↩️\n撤销")
-        self.btn_undo.setFixedSize(46, 38)
-        self.btn_undo.setToolTip("撤销上一笔板书 (Option+Z)")
+        self.btn_undo.setFixedSize(46, 36)
+        self.btn_undo.setToolTip("撤销上一笔或恢复误擦 (Option+Z)")
         self.btn_undo.clicked.connect(self.overlay.undo_last)
         body_layout.addWidget(self.btn_undo, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # 6. 清空屏幕
+        # 7. 清空屏幕
         self.btn_clear = QPushButton("🗑️\n清屏")
-        self.btn_clear.setFixedSize(46, 38)
+        self.btn_clear.setFixedSize(46, 36)
         self.btn_clear.setToolTip("清空全部屏幕板书 (Option+X)")
         self.btn_clear.clicked.connect(self.overlay.clear_annotations)
         body_layout.addWidget(self.btn_clear, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # 7. 退出按钮
+        # 8. 退出按钮
         self.btn_quit = QPushButton("❌\n退出")
-        self.btn_quit.setFixedSize(46, 38)
+        self.btn_quit.setFixedSize(46, 36)
         self.btn_quit.setToolTip("退出电子教鞭 (Option+Esc)")
         self.btn_quit.setStyleSheet("""
             QPushButton {
@@ -228,11 +349,13 @@ class FloatingToolbar(QWidget):
 
     def _on_color_clicked(self, idx: int):
         self.overlay.set_pen_color(idx)
-        if not self.overlay.write_mode:
+        if self.overlay.eraser_mode:
+            self.overlay.set_eraser_mode(False)
+        elif not self.overlay.write_mode:
             self.overlay.set_write_mode(True)
 
     def sync_state(self):
-        if self.overlay.write_mode:
+        if self.overlay.write_mode and not self.overlay.eraser_mode:
             self.btn_mode.setText("✏️\n写字中")
             self.btn_mode.setStyleSheet("""
                 QPushButton {
@@ -244,6 +367,19 @@ class FloatingToolbar(QWidget):
                     font-size: 11px;
                     font-weight: bold;
                 }
+            """)
+        elif self.overlay.write_mode and self.overlay.eraser_mode:
+            self.btn_mode.setText("✏️\n切画笔")
+            self.btn_mode.setStyleSheet("""
+                QPushButton {
+                    background-color: rgba(255, 255, 255, 22);
+                    color: #E2E8F0;
+                    border: 1px solid rgba(255,255,255,45);
+                    border-radius: 8px;
+                    font-family: "PingFang SC";
+                    font-size: 11px;
+                }
+                QPushButton:hover { background-color: rgba(255, 255, 255, 42); }
             """)
         else:
             self.btn_mode.setText("🖱️\n穿透中")
@@ -257,6 +393,33 @@ class FloatingToolbar(QWidget):
                     font-size: 11px;
                 }
                 QPushButton:hover { background-color: rgba(255, 255, 255, 38); }
+            """)
+
+        if self.overlay.write_mode and self.overlay.eraser_mode:
+            self.btn_eraser.setText("🧹\n擦除中")
+            self.btn_eraser.setStyleSheet("""
+                QPushButton {
+                    background-color: rgba(255, 95, 130, 215);
+                    color: #FFFFFF;
+                    border: 1px solid #FFB3C4;
+                    border-radius: 8px;
+                    font-family: "PingFang SC";
+                    font-size: 11px;
+                    font-weight: bold;
+                }
+            """)
+        else:
+            self.btn_eraser.setText("🧹\n橡皮")
+            self.btn_eraser.setStyleSheet("""
+                QPushButton {
+                    background-color: rgba(255, 255, 255, 16);
+                    color: #DCE4F0;
+                    border: 1px solid transparent;
+                    border-radius: 8px;
+                    font-family: "PingFang SC";
+                    font-size: 11px;
+                }
+                QPushButton:hover { background-color: rgba(255, 255, 255, 36); }
             """)
 
         if self.overlay.active and not self.overlay.write_mode:
@@ -289,12 +452,12 @@ class FloatingToolbar(QWidget):
 
         for idx, (btn, qcolor) in enumerate(self.color_btns):
             r, g, b = qcolor.red(), qcolor.green(), qcolor.blue()
-            if idx == self.overlay.pen_color_idx:
+            if idx == self.overlay.pen_color_idx and not self.overlay.eraser_mode:
                 btn.setStyleSheet(f"""
                     QPushButton {{
                         background-color: rgb({r}, {g}, {b});
                         border: 2.5px solid #FFFFFF;
-                        border-radius: 12px;
+                        border-radius: 11px;
                     }}
                 """)
             else:
@@ -302,7 +465,7 @@ class FloatingToolbar(QWidget):
                     QPushButton {{
                         background-color: rgba({r}, {g}, {b}, 190);
                         border: 1px solid rgba(255, 255, 255, 70);
-                        border-radius: 12px;
+                        border-radius: 11px;
                     }}
                     QPushButton:hover {{
                         border: 2px solid #FFFFFF;
@@ -358,11 +521,17 @@ class LaserPointerOverlay(QWidget):
 
         self.active = True
         self.write_mode = False
+        self.eraser_mode = False
+        self.is_erasing = False
+        self.eraser_pos = None
+        self.eraser_radius = 18.0
+
         self.mode = 0
         self.trail = []
         self.max_trail = 12
 
         self.annotations = []
+        self.undo_stack = []
         self.current_item = None
         self.stroke_width = 4.0
         self.hold_duration = 1.8
@@ -396,6 +565,15 @@ class LaserPointerOverlay(QWidget):
         virtual_rect = QApplication.primaryScreen().virtualGeometry()
         self.setGeometry(virtual_rect)
 
+    def _update_cursor(self):
+        if not self.write_mode:
+            self.unsetCursor()
+        elif self.eraser_mode:
+            self.setCursor(create_eraser_cursor())
+        else:
+            _, color = self.pen_colors[self.pen_color_idx]
+            self.setCursor(create_pen_cursor(color))
+
     def _start_global_keyboard_listener(self):
         def on_press(key):
             self.pressed_keys.add(key)
@@ -410,6 +588,7 @@ class LaserPointerOverlay(QWidget):
         self.hotkey_listener = pynput_kb.GlobalHotKeys({
             "<alt>+q": self.toggle_active_threadsafe,
             "<alt>+d": self.toggle_write_mode_threadsafe,
+            "<alt>+e": self.toggle_eraser_mode_threadsafe,
             "<alt>+w": self.switch_mode_threadsafe,
             "<alt>+c": self.switch_pen_color_threadsafe,
             "<alt>+z": self.undo_last_threadsafe,
@@ -483,6 +662,12 @@ class LaserPointerOverlay(QWidget):
         self.action_write_mode.triggered.connect(self.set_write_mode)
         menu.addAction(self.action_write_mode)
 
+        self.action_eraser_mode = QAction("橡皮擦工具 (Option+E)", self)
+        self.action_eraser_mode.setCheckable(True)
+        self.action_eraser_mode.setChecked(self.eraser_mode)
+        self.action_eraser_mode.triggered.connect(self.set_eraser_mode)
+        menu.addAction(self.action_eraser_mode)
+
         self.action_toggle = QAction("启用教鞭光点 (Option+Q)", self)
         self.action_toggle.setCheckable(True)
         self.action_toggle.setChecked(self.active)
@@ -536,7 +721,7 @@ class LaserPointerOverlay(QWidget):
 
         menu.addSeparator()
 
-        action_undo = QAction("撤销上一笔 (Option+Z)", self)
+        action_undo = QAction("撤销上一步 (Option+Z)", self)
         action_undo.triggered.connect(self.undo_last)
         menu.addAction(action_undo)
 
@@ -571,22 +756,39 @@ class LaserPointerOverlay(QWidget):
 
     def set_write_mode(self, enabled: bool):
         self.write_mode = enabled
+        self.is_erasing = False
+        self.eraser_pos = None
+        if not enabled:
+            self.eraser_mode = False
+
         if self.current_item is not None:
             if self._is_item_valid(self.current_item):
                 if not self.current_item.persistent:
                     self.current_item.finished_time = time.time()
-                self.annotations.append(self.current_item)
+                self._commit_item(self.current_item)
             self.current_item = None
 
         self._apply_window_passthrough(not self.write_mode)
         self.action_write_mode.setChecked(self.write_mode)
+        self.action_eraser_mode.setChecked(self.eraser_mode)
         self.tray_icon.setIcon(self.create_tray_icon())
         self.toolbar.sync_state()
+        self._update_cursor()
+        self.update()
 
-        if self.write_mode:
-            self.setCursor(Qt.CursorShape.CrossCursor)
-        else:
-            self.unsetCursor()
+    def set_eraser_mode(self, enabled: bool):
+        self.eraser_mode = enabled
+        self.is_erasing = False
+        self.eraser_pos = None
+        if enabled and not self.write_mode:
+            self.write_mode = True
+            self._apply_window_passthrough(False)
+
+        self.action_write_mode.setChecked(self.write_mode)
+        self.action_eraser_mode.setChecked(self.eraser_mode)
+        self.tray_icon.setIcon(self.create_tray_icon())
+        self.toolbar.sync_state()
+        self._update_cursor()
         self.update()
 
     def set_active(self, state: bool):
@@ -607,6 +809,7 @@ class LaserPointerOverlay(QWidget):
         self.pen_color_idx = color_idx
         self.color_actions[color_idx].setChecked(True)
         self.toolbar.sync_state()
+        self._update_cursor()
 
     def set_stroke_width(self, width: float):
         self.stroke_width = width
@@ -614,13 +817,39 @@ class LaserPointerOverlay(QWidget):
     def set_hold_duration(self, duration: float):
         self.hold_duration = duration
 
+    def _commit_item(self, item: AnnotationItem):
+        self.annotations.append(item)
+        if item.persistent:
+            self.undo_stack.append(("add", item))
+
+    def _erase_at(self, pos: QPointF):
+        remaining = []
+        erased_any = False
+        for item in self.annotations:
+            if item.hits_point(pos, self.eraser_radius):
+                if item.persistent:
+                    self.undo_stack.append(("erase", item))
+                erased_any = True
+            else:
+                remaining.append(item)
+        if erased_any:
+            self.annotations = remaining
+
     def undo_last(self):
-        if self.annotations:
-            self.annotations.pop()
-            self.update()
+        while self.undo_stack:
+            action, item = self.undo_stack.pop()
+            if action == "add" and item in self.annotations:
+                self.annotations.remove(item)
+                self.update()
+                return
+            elif action == "erase" and item not in self.annotations:
+                self.annotations.append(item)
+                self.update()
+                return
 
     def clear_annotations(self):
         self.annotations.clear()
+        self.undo_stack.clear()
         self.current_item = None
         self.update()
 
@@ -629,6 +858,9 @@ class LaserPointerOverlay(QWidget):
 
     def toggle_write_mode_threadsafe(self):
         QTimer.singleShot(0, lambda: self.set_write_mode(not self.write_mode))
+
+    def toggle_eraser_mode_threadsafe(self):
+        QTimer.singleShot(0, lambda: self.set_eraser_mode(not self.eraser_mode))
 
     def switch_mode_threadsafe(self):
         QTimer.singleShot(0, lambda: self.set_mode((self.mode + 1) % 3))
@@ -651,25 +883,42 @@ class LaserPointerOverlay(QWidget):
         QApplication.quit()
 
     def mousePressEvent(self, event):
-        if self.write_mode and event.button() == Qt.MouseButton.LeftButton:
-            pos = event.position()
-            mods = event.modifiers()
-            if mods & Qt.KeyboardModifier.ShiftModifier:
-                shape = "rect"
-            elif mods & Qt.KeyboardModifier.ControlModifier:
-                shape = "arrow"
-            else:
-                shape = "freehand"
-
-            _, color = self.pen_colors[self.pen_color_idx]
-            self.current_item = AnnotationItem(
-                shape, color, self.stroke_width, pos, persistent=True
-            )
+        if not self.write_mode or event.button() != Qt.MouseButton.LeftButton:
+            return
+        pos = event.position()
+        if self.eraser_mode:
+            self.is_erasing = True
+            self.eraser_pos = pos
+            self._erase_at(pos)
             self.update()
+            return
+
+        mods = event.modifiers()
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            shape = "rect"
+        elif mods & Qt.KeyboardModifier.ControlModifier:
+            shape = "arrow"
+        else:
+            shape = "freehand"
+
+        _, color = self.pen_colors[self.pen_color_idx]
+        self.current_item = AnnotationItem(
+            shape, color, self.stroke_width, pos, persistent=True
+        )
+        self.update()
 
     def mouseMoveEvent(self, event):
-        if self.write_mode and self.current_item is not None:
-            pos = event.position()
+        if not self.write_mode:
+            return
+        pos = event.position()
+        if self.eraser_mode:
+            if self.is_erasing:
+                self.eraser_pos = pos
+                self._erase_at(pos)
+                self.update()
+            return
+
+        if self.current_item is not None:
             if self.current_item.shape_type == "freehand":
                 last_pt = self.current_item.points[-1]
                 if (pos - last_pt).manhattanLength() >= 1.2:
@@ -679,18 +928,25 @@ class LaserPointerOverlay(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event):
-        if self.write_mode and event.button() == Qt.MouseButton.LeftButton:
-            if self.current_item is not None:
-                if self._is_item_valid(self.current_item):
-                    self.annotations.append(self.current_item)
-                self.current_item = None
-                self.update()
+        if not self.write_mode or event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.eraser_mode:
+            self.is_erasing = False
+            self.eraser_pos = None
+            self.update()
+            return
+
+        if self.current_item is not None:
+            if self._is_item_valid(self.current_item):
+                self._commit_item(self.current_item)
+            self.current_item = None
+            self.update()
 
     def _detect_temp_draw_shape(self):
         if not self._is_alt_down():
             return None
         for k in self.pressed_keys:
-            if isinstance(k, pynput_kb.KeyCode) and k.char and k.char.lower() in ("q", "d", "w", "c", "z", "x"):
+            if isinstance(k, pynput_kb.KeyCode) and k.char and k.char.lower() in ("q", "d", "e", "w", "c", "z", "x"):
                 return None
         if pynput_kb.Key.esc in self.pressed_keys:
             return None
@@ -820,18 +1076,26 @@ class LaserPointerOverlay(QWidget):
         primary_geo = QApplication.primaryScreen().geometry()
         local_top_left = self.mapFromGlobal(primary_geo.topLeft())
 
-        banner_w = 480
+        banner_w = 500
         banner_h = 34
         x = local_top_left.x() + (primary_geo.width() - banner_w) / 2
         y = local_top_left.y() + 34
         rect = QRectF(x, y, banner_w, banner_h)
 
-        painter.setPen(QPen(QColor(0, 191, 255, 180), 1.5))
+        if self.eraser_mode:
+            border_color = QColor(255, 110, 145, 200)
+            dot_color = QColor(255, 110, 145)
+            text = "橡皮擦模式（按住左键拖动擦除笔画 | Option+E 切回画笔 | Option+D 恢复操作）"
+        else:
+            border_color = QColor(0, 191, 255, 180)
+            _, dot_color = self.pen_colors[self.pen_color_idx]
+            text = "全局板书书写中（左键写字画图 | Option+E 橡皮 | Option+D 恢复操作 | Option+Z 撤销）"
+
+        painter.setPen(QPen(border_color, 1.5))
         painter.setBrush(QColor(20, 25, 35, 185))
         painter.drawRoundedRect(rect, 17, 17)
 
-        _, curr_color = self.pen_colors[self.pen_color_idx]
-        painter.setBrush(QBrush(curr_color))
+        painter.setBrush(QBrush(dot_color))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(x + 22, y + banner_h / 2), 6, 6)
 
@@ -842,7 +1106,7 @@ class LaserPointerOverlay(QWidget):
         painter.drawText(
             QRectF(x + 36, y, banner_w - 44, banner_h),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            "全局板书书写中（左键写字画图 | Option+D 恢复操作 | Option+Z 撤销 | Option+X 清屏）",
+            text,
         )
 
     def paintEvent(self, event):
@@ -897,6 +1161,11 @@ class LaserPointerOverlay(QWidget):
 
         if self.current_item is not None:
             self._draw_annotation(painter, self.current_item, 1.0)
+
+        if self.write_mode and self.eraser_mode and self.is_erasing and self.eraser_pos is not None:
+            painter.setPen(QPen(QColor(255, 118, 148, 230), 2.0))
+            painter.setBrush(QColor(255, 118, 148, 45))
+            painter.drawEllipse(self.eraser_pos, self.eraser_radius, self.eraser_radius)
 
         if self.write_mode:
             self._draw_write_mode_banner(painter)
